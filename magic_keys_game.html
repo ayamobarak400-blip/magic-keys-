@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>غرفة المفاتيح السحرية</title>
+
+  <!-- Tailwind (CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tone.js for SFX -->
+  <script src="https://unpkg.com/tone@14.8.49/build/Tone.js"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap');
+    body { font-family: 'Cairo', sans-serif; -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale; }
+    .game-screen { min-height:100vh; display:flex; align-items:center; justify-content:center; background: linear-gradient(135deg,#f8fafc,#eef2f7); padding:1rem; }
+    .puzzle-container { width:95%; max-width:760px; background:white; border-radius:18px; box-shadow:0 10px 30px rgba(2,6,23,.08); padding:20px; position:relative; }
+    .hint-glow { animation: glow 1s infinite alternate; border-radius:10px; }
+    @keyframes glow { from{ box-shadow:0 0 6px #ffbf47; } to{ box-shadow:0 0 14px #ffbf47; } }
+    .btn { transition: transform .12s ease, box-shadow .12s ease; }
+    .btn:active{ transform:scale(.98); }
+    /* small mobile tweaks */
+    @media (max-width:420px) { .puzzle-container{ padding:14px; } .text-2xl{ font-size:1.35rem; } }
+  </style>
+</head>
+<body>
+
+  <div class="game-screen">
+    <div class="puzzle-container" id="app">
+
+      <!-- HUD -->
+      <div id="hud" class="hidden fixed top-3 left-3 right-3 flex justify-between items-center px-3 py-2 bg-white rounded-lg shadow z-50">
+        <div class="flex items-center gap-3">
+          <div class="bg-yellow-200 rounded-full w-10 h-10 flex items-center justify-center">🔑</div>
+          <div class="text-sm">
+            <div>المفاتيح</div>
+            <div id="keys-collected" class="font-bold text-lg">0 / 12</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-3">
+          <div class="text-sm">التلميحات: <span id="hints-count">3</span></div>
+          <button id="hint-btn" class="btn bg-orange-400 text-white px-3 py-1 rounded-full">مساعدة</button>
+        </div>
+      </div>
+
+      <!-- Main screens container -->
+      <div id="screens">
+
+        <!-- Loading -->
+        <div id="loading-screen" class="text-center">
+          <div class="w-28 h-28 mx-auto mb-4 bg-gray-200 rounded-full flex items-center justify-center animate-pulse text-4xl">🗝️</div>
+          <p class="text-xl font-bold text-gray-700">جاري التحميل...</p>
+        </div>
+
+        <!-- Start -->
+        <div id="start-screen" class="text-center hidden">
+          <h1 class="text-4xl font-extrabold text-blue-600 mb-2">غرفة المفاتيح السحرية</h1>
+          <p class="text-gray-600 mb-6">مغامرة لأطفال الروضة — حلّ الألغاز وحرّر الألوان!</p>
+          <div class="space-y-3 max-w-xs mx-auto">
+            <button id="start-btn" class="btn w-full py-3 rounded-xl bg-green-500 text-white text-2xl shadow-lg">▶️ ابدأ اللعبة</button>
+            <button id="resume-btn" class="btn w-full py-3 rounded-xl bg-indigo-500 text-white text-xl shadow-lg hidden">↺ استئناف</button>
+            <button id="reset-btn" class="btn w-full py-3 rounded-xl bg-gray-200 text-gray-800">مسح الحفظ</button>
+          </div>
+        </div>
+
+        <!-- Level view -->
+        <div id="level-view" class="hidden flex flex-col items-center gap-4">
+          <div class="w-full flex justify-between items-center">
+            <h2 id="level-title" class="text-2xl font-bold text-gray-800"></h2>
+            <div class="text-sm text-gray-500" id="level-index">مستوى 1 / 12</div>
+          </div>
+
+          <p id="level-instruction" class="text-lg text-blue-600 text-center"></p>
+
+          <div id="puzzle-area" class="w-full flex flex-wrap items-center justify-center gap-4 min-h-[160px]"></div>
+
+          <div class="w-full flex justify-between items-center mt-2">
+            <div>
+              <button id="prev-level" class="btn px-3 py-2 bg-gray-200 rounded">⟵ رجوع</button>
+            </div>
+            <div>
+              <button id="next-level" class="btn px-3 py-2 bg-blue-500 text-white rounded">التالي ⟶</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- End -->
+        <div id="end-screen" class="text-center hidden">
+          <h2 class="text-5xl font-bold text-green-600 mb-4 animate-bounce">🎉 مبروك!</h2>
+          <p class="text-2xl mb-4">أنت أعدت الألوان وحررت الغرفة!</p>
+          <button id="new-game" class="btn px-6 py-3 bg-blue-500 text-white rounded-xl">ابدأ مغامرة جديدة</button>
+        </div>
+
+      </div>
+
+      <!-- Hint bar -->
+      <div id="hint-bar" class="hidden fixed bottom-4 left-4 right-4 p-3 bg-blue-500 text-white rounded-lg text-center font-bold z-50"></div>
+
+    </div>
+  </div>
+
+<script>
+/* =========================
+   Game HTML+JS single-file
+   ========================= */
+
+(() => {
+  // --- Basic state ---
+  const state = {
+    currentLevel: 1,
+    maxLevels: 12,
+    keys: 0,
+    hints: 3,
+    puzzleActive: false,
+    soundSequence: [],
+    correctSound: null
+  };
+
+  // DOM refs
+  const $ = id => document.getElementById(id);
+  const screens = {
+    loading: $('loading-screen'),
+    start: $('start-screen'),
+    level: $('level-view'),
+    end: $('end-screen')
+  };
+  const hud = $('hud'), hintBar = $('hint-bar'), hintBtn = $('hint-btn');
+  const keysCollected = $('keys-collected'), hintsCount = $('hints-count');
+  const levelTitle = $('level-title'), levelInstruction = $('level-instruction'), puzzleArea = $('puzzle-area');
+  const levelIndexText = $('level-index');
+  const startBtn = $('start-btn'), resumeBtn = $('resume-btn'), resetBtn = $('reset-btn');
+  const nextBtn = $('next-level'), prevBtn = $('prev-level'), newGameBtn = $('new-game');
+
+  // Tone.js synths
+  let synth, pluck, metal;
+  function initTone() {
+    try {
+      synth = new Tone.PolySynth(Tone.Synth).toDestination();
+      pluck = new Tone.PluckSynth().toDestination();
+      metal = new Tone.MetalSynth().toDestination();
+    } catch (e) {
+      console.warn('Tone init failed', e);
+    }
+  }
+
+  // Voice (speechSynthesis)
+  function voice(text) {
+    try {
+      if (!window.speechSynthesis) return;
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ar-EG';
+      u.rate = 0.95;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+    } catch(e) { console.warn(e); }
+  }
+
+  // SFX
+  function playSuccess() {
+    if (pluck) {
+      pluck.triggerAttackRelease("C5", "8n");
+      pluck.triggerAttackRelease("E5", "8n", "+0.09");
+      pluck.triggerAttackRelease("G5", "4n", "+0.18");
+    }
+  }
+  function playFail() {
+    if (metal) metal.triggerAttackRelease("16n");
+  }
+  function playKey() {
+    if (synth) synth.triggerAttackRelease(["C5","E5","G5"], "2n");
+  }
+
+  // UI helpers
+  function show(id) { id.classList.remove('hidden'); id.classList.add('block'); }
+  function hide(id) { id.classList.add('hidden'); id.classList.remove('block'); }
+  function showHintText(txt, ms=3000) {
+    hintBar.textContent = txt;
+    hintBar.classList.remove('hidden');
+    setTimeout(()=> hintBar.classList.add('hidden'), ms);
+  }
+
+  function updateHUD() {
+    keysCollected.textContent = `${state.keys} / ${state.maxLevels}`;
+    hintsCount.textContent = state.hints;
+    if (state.keys > 0 || state.puzzleActive) show(hud); // show hud once playing
+  }
+
+  // Persistence (localStorage)
+  function save() {
+    try {
+      localStorage.setItem('magic_keys_save', JSON.stringify({
+        currentLevel: state.currentLevel,
+        keys: state.keys,
+        hints: state.hints
+      }));
+    } catch(e) { /* ignore */ }
+  }
+  function loadSave() {
+    try {
+      const raw = localStorage.getItem('magic_keys_save');
+      if (!raw) return false;
+      const s = JSON.parse(raw);
+      state.currentLevel = s.currentLevel || 1;
+      state.keys = s.keys || 0;
+      state.hints = (s.hints === 0) ? 0 : (s.hints || 3);
+      return true;
+    } catch(e){ return false; }
+  }
+  function clearSave() { localStorage.removeItem('magic_keys_save'); }
+
+  // Navigation
+  function gotoStart() {
+    hide(screens.loading); hide(screens.level); hide(screens.end);
+    show(screens.start);
+    if (loadSave()) {
+      resumeBtn.classList.remove('hidden');
+    } else {
+      resumeBtn.classList.add('hidden');
+    }
+    updateHUD();
+  }
+  function gotoLevel(n) {
+    state.currentLevel = n;
+    hide(screens.loading); hide(screens.start); hide(screens.end);
+    show(screens.level);
+    state.puzzleActive = true;
+    renderLevel(n);
+    updateHUD();
+    save();
+  }
+  function gotoEnd() {
+    hide(screens.loading); hide(screens.start); hide(screens.level);
+    show(screens.end);
+    state.puzzleActive = false;
+    save();
+  }
+
+  // Basic levels definitions (render & check)
+  const levels = {
+    1: {
+      title: "مفتاح الأرقام",
+      instr: "اختار رقم 2 + 3 = ؟",
+      hint: "اجمع 2 و3 معًا.",
+      render: () => {
+        puzzleArea.innerHTML = '';
+        const container = document.createElement('div'); container.className='flex gap-3 flex-wrap justify-center';
+        [3,4,5,6,7].forEach(n=>{
+          const b = document.createElement('button');
+          b.className = 'btn bg-white px-4 py-3 rounded shadow text-2xl';
+          b.textContent = n;
+          b.onclick = () => {
+            if (n === 5) levelSuccess("ممتاز! المفتاح الأول لك.");
+            else levelFail("حاول تاني! ركّز في الجمع.");
+          };
+          container.appendChild(b);
+        });
+        puzzleArea.appendChild(container);
+      }
+    },
+
+    2: {
+      title: "لوحة الألوان",
+      instr: "رتّب الألوان من الفاتح إلى الغامق (افتراضياً اضغطي الترتيب الصحيح).",
+      hint: "الأصفر الأفتح، ثم الأزرق، ثم الأحمر الأغمق.",
+      render: () => {
+        // simple clickable prototype: press correct sequence: أصفر, أزرق, أحمر
+        puzzleArea.innerHTML = '';
+        const order = ['أصفر','أزرق','أحمر'];
+        let clicked = [];
+        const wrap = document.createElement('div'); wrap.className='flex gap-3';
+        ['أحمر','أصفر','أزرق'].forEach(col=>{
+          const card = document.createElement('div');
+          card.className = 'p-4 rounded text-white font-bold shadow cursor-pointer';
+          if (col==='أحمر') card.style.background='#ef4444';
+          if (col==='أصفر') card.style.background='#facc15'; card.style.color='#111';
+          if (col==='أزرق') card.style.background='#3b82f6';
+          card.textContent = col;
+          card.onclick = () => {
+            clicked.push(col);
+            if (clicked.length===3) {
+              // check
+              const ok = clicked.join(',') === order.join(',');
+              if (ok) levelSuccess("ترتيب رائع! المفتاح لك.");
+              else levelFail("التسلسل غير صحيح، حاول تاني.");
+            } else {
+              showHintText('اضغط العنصر التالي');
+            }
+          };
+          wrap.appendChild(card);
+        });
+        puzzleArea.appendChild(wrap);
+      }
+    },
+
+    3: {
+      title: "قفل الفواكه",
+      instr: "اختر الفاكهة الصحيحة داخل الصندوق.",
+      hint: "الفاكهة تؤكل نيئة عادة.",
+      render: () => {
+        puzzleArea.innerHTML='';
+        const wrap = document.createElement('div'); wrap.className='flex gap-4 justify-center';
+        const items = [
+          {icon:'🍎', name:'تفاحة', ok:true},
+          {icon:'🥕', name:'جزر', ok:false},
+          {icon:'🍌', name:'موز', ok:true}
+        ];
+        items.forEach(it=>{
+          const b = document.createElement('button');
+          b.className='btn bg-green-100 text-4xl px-4 py-3 rounded shadow';
+          b.innerHTML = it.icon;
+          b.onclick = ()=> it.ok ? levelSuccess("عمل ممتاز! هذه فاكهة.") : levelFail("حاول تاني! هذا ليس فاكهة.");
+          wrap.appendChild(b);
+        });
+        puzzleArea.appendChild(wrap);
+      }
+    },
+
+    4: {
+      title: "ذاكرة الأصوات",
+      instr: "استمع ثم اختر الحيوان الذي سمعته ثالثًا.",
+      hint: "ركز على ترتيب الأصوات.",
+      render: () => {
+        puzzleArea.innerHTML='';
+        // create a simple fixed sequence where third is 🐈 (cat)
+        state.soundSequence = ['🐕','🐦','🐈','🐑'];
+        state.correctSound = '🐈';
+        const playBtn = document.createElement('button');
+        playBtn.className='btn bg-blue-500 text-white px-4 py-3 rounded text-2xl mb-3';
+        playBtn.textContent = '🔊 استمع للترتيب';
+        playBtn.onclick = playAnimalSequence;
+        puzzleArea.appendChild(playBtn);
+
+        const wrap = document.createElement('div'); wrap.className='flex gap-3 justify-center';
+        ['🐕','🐈','🐑','🐦'].forEach(icon=>{
+          const b = document.createElement('button');
+          b.className='btn bg-yellow-100 text-4xl px-4 py-3 rounded shadow';
+          b.textContent = icon;
+          b.onclick = ()=> icon === state.correctSound ? levelSuccess("ذاكرة قوية!") : levelFail("خطأ — حاول تاني.");
+          wrap.appendChild(b);
+        });
+        puzzleArea.appendChild(wrap);
+      }
+    },
+
+    // 5..12: basic placeholders that can be extended
+    5: { title:'جسر الأشكال', instr:'أي شكل يمر عبر الفتحة؟', hint:'انظر شكل الفتحة.', render: ()=> { puzzleArea.innerHTML='<div class="p-6 bg-gray-100 rounded">لغز الأشكال - اضغط على المربع</div><div class="mt-3"><button class="btn px-3 py-2 bg-white rounded" onclick="window.levelClick(5,\\'مربع\\')">مربع</button><button class="btn px-3 py-2 bg-white rounded ml-2" onclick="window.levelClick(5,\\'دائرة\\')">دائرة</button></div>' }, check: (ans)=> ans==='مربع' },
+
+    6: { title:'لغز الظلال', instr:'أي ظل يتبع هذه الصورة؟', hint:'تخيل الضوء من الخلف.', render: ()=> { puzzleArea.innerHTML='<div class="p-6 bg-gray-100 rounded">اختَر الظل الصحيح (اضغط اختيار 1)</div><div class="mt-3"><button class="btn px-3 py-2 bg-white rounded" onclick="window.levelClick(6,1)">اختيار 1</button><button class="btn px-3 py-2 bg-white rounded ml-2" onclick="window.levelClick(6,2)">اختيار 2</button></div>' }, check: (ans)=> ans===1 },
+
+    7: { title:'عدّ النجوم', instr:'كم نجمة ترى؟', hint:'لا تنس النجوم المخفية.', render: ()=> { puzzleArea.innerHTML='<div class="flex gap-2"><span class="text-3xl">⭐</span><span class="text-3xl">⭐</span><span class="text-3xl">⭐</span><span class="text-3xl">⭐</span></div><div class="mt-3"><button class="btn px-3 py-2 bg-white rounded" onclick="window.levelClick(7,4)">4</button><button class="btn px-3 py-2 bg-white rounded ml-2" onclick="window.levelClick(7,3)">3</button></div>' }, check: (ans)=> ans===4 },
+
+    8: { title:'مسار الألوان', instr:'كرر الترتيب الذي ظهر.', hint:'تذكر الترتيب.', render: ()=> { const div = document.createElement('div'); div.innerHTML='<div class="p-6 bg-gray-100 rounded">انقر الألوان بالترتيب (أحمر → أزرق → أصفر)</div><div class="mt-3 flex gap-2"><button class="btn px-3 py-2 bg-red-400 rounded" onclick="window.levelClick(8,\\'أحمر\\')">أحمر</button><button class="btn px-3 py-2 bg-blue-400 rounded" onclick="window.levelClick(8,\\'أزرق\\')">أزرق</button><button class="btn px-3 py-2 bg-yellow-300 rounded" onclick="window.levelClick(8,\\'أصفر\\')">أصفر</button></div>'; puzzleArea.innerHTML=''; puzzleArea.appendChild(div); }, check: (ansArr)=> ansArr.join(',')==='أحمر,أزرق,أصفر' },
+
+    9: { title:'لغز الشكل المفقود', instr:'اسحب القطعة الصحيحة وضعها في المكان الفارغ.', hint:'انظر الحواف.', render: ()=> { puzzleArea.innerHTML='<div class="p-6 bg-gray-100 rounded">بازل مبسط: اضغط القطعة الصحيحة</div><div class="mt-3"><button class="btn px-3 py-2 bg-white rounded" onclick="window.levelClick(9,\\'صح\\')">القطعة الصحيحة</button><button class="btn px-3 py-2 bg-white rounded ml-2" onclick="window.levelClick(9,\\'خطأ\\')">قطعة خطأ</button></div>' }, check: (a)=> a==='صح' },
+
+    10: { title:'خريطة الكنز', instr:'اتبع الخريطة حتى تصل للصندوق.', hint:'الشجرة نقطة البداية.', render: ()=> { puzzleArea.innerHTML='<div class="p-6 bg-gray-100 rounded">اضغط الشجرة للعثور على الصندوق</div><div class="mt-3"><button class="btn px-3 py-2 bg-green-200 rounded" onclick="window.levelClick(10,\\'شجرة\\')">🪵 شجرة</button><button class="btn px-3 py-2 bg-white rounded ml-2" onclick="window.levelClick(10,\\'صخرة\\')">🪨 صخرة</button></div>' }, check: (a)=> a==='شجرة' },
+
+    11: { title:'سلسلة السبب والنتيجة', instr:'اسحب العناصر لتكوين سلسلة تعمل.', hint:'ماذا يحدث أولاً؟', render: ()=> { puzzleArea.innerHTML='<div class="p-6 bg-gray-100 rounded">اسحب (محاكاة): اضغط لترتيب صحيح</div><div class="mt-3"><button class="btn px-3 py-2 bg-white rounded" onclick="window.levelClick(11,\\'صح\\')">رتّب</button></div>' }, check: (a)=> a==='صح' },
+
+    12: { title:'الاختبار النهائي - باب الخروج', instr:'حل ثلاث ألغاز قصيرة لفتح الباب.', hint:'تذكر ما تعلمته.', render: ()=> { puzzleArea.innerHTML='<div class="p-6 bg-gray-100 rounded">حل الأسئلة الثلاثة (اضغط "حل")</div><div class="mt-3"><button class="btn px-3 py-2 bg-green-400 rounded" onclick="window.levelClick(12,\\'حل\\')">حل</button></div>' }, check: (a)=> a==='حل' }
+  };
+
+  // Helper to show modal-like small message (we'll use hint)
+  function levelSuccess(msg) {
+    playSuccess(); playKey();
+    state.keys++;
+    updateHUD();
+    voice(msg || 'أحسنت!');
+    showHintText(msg || 'أحسنت!', 1500);
+    state.puzzleActive = false;
+    save();
+    setTimeout(()=> {
+      if (state.keys >= state.maxLevels) gotoEnd();
+      else {
+        const next = Math.min(state.currentLevel + 1, state.maxLevels);
+        gotoLevel(next);
+      }
+    }, 900);
+  }
+
+  function levelFail(msg) {
+    playFail();
+    voice(msg || 'حاول تاني!');
+    showHintText(msg || 'حاول تاني!', 2000);
+  }
+
+  // Generic click handler for placeholder levels (accessible from inline rendered buttons)
+  window.levelClick = function(levelNum, payload){
+    const def = levels[levelNum];
+    if (!def) return;
+    // special for sequence-like levels (8)
+    if (levelNum === 8) {
+      if (!state._seqClicks) state._seqClicks = [];
+      state._seqClicks.push(payload);
+      if (state._seqClicks.length === 3) {
+        const ok = def.check(state._seqClicks);
+        state._seqClicks = [];
+        ok ? levelSuccess(def.title) : levelFail(def.instr);
+      } else {
+        showHintText('اضغط العنصر التالي');
+      }
+      return;
+    }
+    // default: use check function if exists
+    if (typeof def.check === 'function') {
+      const ok = def.check(payload);
+      ok ? levelSuccess(def.success || 'ممتاز!') : levelFail(def.failure || def.instr);
+    } else {
+      // fallback success for simple placeholder
+      levelSuccess(def.title);
+    }
+  };
+
+  // Play animal sequence (level 4)
+  async function playAnimalSequence() {
+    if (window._playing) return;
+    window._playing = true;
+    showHintText('استمع جيدًا للالترتيب...', 2000);
+    const noteMap = { '🐕':'C4', '🐈':'D4', '🐑':'E4', '🐦':'G4' };
+    for (let i=0;i<state.soundSequence.length;i++){
+      const icon = state.soundSequence[i];
+      // visual flash
+      const span = document.createElement('div');
+      span.className='text-5xl mb-2';
+      span.textContent = icon;
+      puzzleArea.appendChild(span);
+      // play note
+      if (synth) synth.triggerAttackRelease(noteMap[icon]||'C4','8n', Tone.now() + i*0.5);
+      await new Promise(r => setTimeout(r, 700));
+      span.remove();
+    }
+    window._playing = false;
+    showHintText('الآن اختر الحيوان الثالث من الخيارات', 2500);
+  }
+
+  // Render logic
+  function renderLevel(n) {
+    const def = levels[n];
+    if (!def) { puzzleArea.innerHTML = '<div>المستوى غير موجود</div>'; return; }
+    levelTitle.textContent = def.title;
+    levelInstruction.textContent = def.instr;
+    levelIndexText.textContent = `مستوى ${n} / ${state.maxLevels}`;
+    // call render (some returns html, some appends nodes)
+    try {
+      def.render();
+    } catch(e){
+      // older definitions may return strings in our prototype
+      if (typeof def.render === 'string') puzzleArea.innerHTML = def.render;
+      else puzzleArea.innerHTML = '<div>خطأ في عرض المستوى</div>';
+    }
+  }
+
+  // Buttons
+  startBtn.onclick = async () => {
+    await Tone.start();
+    initTone();
+    voice('مرحبًا! هيا نبدأ المغامرة.');
+    state.currentLevel = 1; state.keys = 0; state.hints = 3;
+    updateHUD();
+    gotoLevel(1);
+  };
+
+  resumeBtn.onclick = () => {
+    updateHUD();
+    gotoLevel(state.currentLevel);
+  };
+
+  resetBtn.onclick = () => {
+    clearSave();
+    state.currentLevel = 1; state.keys = 0; state.hints = 3;
+    updateHUD();
+    showHintText('تم مسح الحفظ.',1500);
+    resumeBtn.classList.add('hidden');
+  };
+
+  nextBtn.onclick = () => {
+    const next = Math.min(state.currentLevel + 1, state.maxLevels);
+    gotoLevel(next);
+  };
+  prevBtn.onclick = () => {
+    const prev = Math.max(1, state.currentLevel - 1);
+    gotoLevel(prev);
+  };
+  newGameBtn.onclick = () => { startBtn.click(); };
+
+  hintBtn.onclick = () => {
+    if (!state.puzzleActive) { showHintText('لا يوجد لغز نشط.'); return; }
+    if (state.hints <= 0) { showHintText('لا توجد تلميحات متبقية'); return; }
+    state.hints--;
+    hintsCount.textContent = state.hints;
+    const def = levels[state.currentLevel];
+    showHintText(def.hint || 'حاول التركيز', 4000);
+    // small visual hint: add glow to first button
+    const first = puzzleArea.querySelector('.btn');
+    if (first) { first.classList.add('hint-glow'); setTimeout(()=> first.classList.remove('hint-glow'), 1400); }
+    save();
+  };
+
+  // initial load
+  (function init(){
+    // small delay simulate loading
+    setTimeout(() => {
+      // initialize Tone and voice if available
+      // load save if exists
+      const hadSave = loadSave();
+      hide(screens.loading);
+      show(screens.start);
+      if (hadSave) {
+        resumeBtn.classList.remove('hidden');
+      }
+      updateHUD();
+      // if user previously started, show HUD
+      if (hadSave) show(hud);
+    }, 600);
+  })();
+
+  // expose for debugging
+  window._magic = { state, gotoLevel, renderLevel, levels };
+
+})();
+</script>
+</body>
+</html>
